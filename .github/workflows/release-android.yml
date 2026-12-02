@@ -61,21 +61,40 @@ jobs:
           [[ $package == *" versionName='$version'"* ]] || fail "APK version differs from tag: $package"
           build=$(sed -E "s/.* versionCode='([0-9]+)'.*/\1/" <<< "$package")
           [[ $build =~ ^[1-9][0-9]{0,9}$ ]] && (( build <= 2100000000 )) || fail 'Invalid versionCode'
-          for sdk in 26 27 28 32 33 35; do
-            expected="$APK_SIGNER"
-            if (( build >= 40 && sdk >= 28 )); then expected="$ROTATED_APK_SIGNER"; fi
-            report=$(java -jar "$tools/lib/apksigner.jar" verify --min-sdk-version "$sdk" --max-sdk-version "$sdk" --print-certs "$file")
-            grep -Fxq "Signer #1 certificate SHA-256 digest: $expected" <<< "$report" ||
-              fail "Unexpected certificate for Android API $sdk"
-            ! grep -q '^Signer #2 certificate SHA-256 digest:' <<< "$report" ||
-              fail "Unexpected additional signer for Android API $sdk"
-          done
-          if (( build >= 40 )); then
-            lineage=$(java -jar "$tools/lib/apksigner.jar" lineage --in "$file" --print-certs)
-            grep -Fxq "Signer #1 in lineage certificate SHA-256 digest: $APK_SIGNER" <<< "$lineage"
-            grep -Fxq "Signer #2 in lineage certificate SHA-256 digest: $ROTATED_APK_SIGNER" <<< "$lineage"
-            ! grep -q '^Signer #3 in lineage certificate SHA-256 digest:' <<< "$lineage"
-          fi
+          cat > "$RUNNER_TEMP/VerifyApk.java" <<'JAVA'
+          import com.android.apksig.ApkVerifier;
+          import com.android.apksig.SigningCertificateLineage;
+          import java.io.File;
+          import java.security.MessageDigest;
+          import java.security.cert.X509Certificate;
+          import java.util.HexFormat;
+          class VerifyApk {
+              private static String fingerprint(X509Certificate certificate) throws Exception {
+                  return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded()));
+              }
+              public static void main(String[] args) throws Exception {
+                  File apk = new File(args[0]);
+                  boolean rotated = Integer.parseInt(args[1]) >= 40;
+                  for (int sdk : new int[] {26, 27, 28, 32, 33, 35}) {
+                      var result = new ApkVerifier.Builder(apk).setMinCheckedPlatformVersion(sdk)
+                              .setMaxCheckedPlatformVersion(sdk).build().verify();
+                      var signers = result.getSignerCertificates();
+                      String expected = rotated && sdk >= 28 ? args[3] : args[2];
+                      if (!result.isVerified() || signers.size() != 1 || !expected.equals(fingerprint(signers.get(0)))) {
+                          throw new IllegalArgumentException("Unexpected APK signature for Android API " + sdk);
+                      }
+                  }
+                  if (rotated) {
+                      var certificates = SigningCertificateLineage.readFromApkFile(apk).getCertificatesInLineage();
+                      if (certificates.size() != 2 || !args[2].equals(fingerprint(certificates.get(0)))
+                              || !args[3].equals(fingerprint(certificates.get(1)))) {
+                          throw new IllegalArgumentException("Unexpected APK signing lineage");
+                      }
+                  }
+              }
+          }
+          JAVA
+          java -cp "$tools/lib/apksigner.jar" "$RUNNER_TEMP/VerifyApk.java" "$file" "$build" "$APK_SIGNER" "$ROTATED_APK_SIGNER"
           printf 'apk=%s\nbuild=%s\nversion=%s\n' "$file" "$build" "$version" >> "$GITHUB_OUTPUT"
           sha256sum "$file"
 
