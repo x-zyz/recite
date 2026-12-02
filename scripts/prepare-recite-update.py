@@ -26,6 +26,9 @@ def utc(value):
 
 def bundle(apk, version, build, key, output):
     published = datetime.fromisoformat(os.environ["RELEASE_DATE"].replace("Z", "+00:00"))
+    sequence = int(os.environ.get("RELEASE_SEQUENCE", build))
+    if sequence != build and (build != 39 or not 3_000_000_000 <= sequence <= 9_007_199_254_740_991):
+        raise ValueError("Only the legacy bridge can use a reserved renewal sequence")
     notes = os.environ["RELEASE_NOTES"]
     if len(notes.encode("utf-8")) > 8192:
         raise ValueError("Release notes exceed the ByteVirt limit")
@@ -39,7 +42,7 @@ def bundle(apk, version, build, key, output):
         "app": "dictionary",
         "channel": "beta",
         "platform": "android",
-        "sequence": build,
+        "sequence": sequence,
         "status": "release",
         "published_at": utc(published),
         "expires_at": utc(published + timedelta(days=90)),
@@ -51,10 +54,11 @@ def bundle(apk, version, build, key, output):
             "arch": "universal",
             "format": "apk",
             "identity": "com.toastfish.mobile",
-            "signer_sha256": "228ac57f44fac1cce4f4f5e49ab98574435b599de9be7c43783878ca834af66f",
+            "signer_sha256": ("228ac57f44fac1cce4f4f5e49ab98574435b599de9be7c43783878ca834af66f" if build < 40 else
+                              "7cb82200be55f4dbdd7cfd6f63d2d49b6a9b45df42e1587b5eefd69daac32c30"),
             "size": size,
             "sha256": digest,
-            "url": f"/dictionary/beta/android/releases/{build}/package.apk",
+            "url": f"/dictionary/beta/android/releases/{sequence}/package.apk",
         },
     }
     header = encode(compact({"alg": "RS256", "kid": "recite-beta-android-1"}))
