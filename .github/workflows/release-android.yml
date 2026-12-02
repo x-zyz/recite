@@ -109,7 +109,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ -n "$MANIFEST_KEY" && -n "$SSH_KEY" ]]
+          [[ -n "$MANIFEST_KEY" ]]
           umask 077
           work=$(mktemp -d)
           trap 'rm -f "$work/manifest.pem" "$work/deploy" "$work/release.bvu" "$work/bridge.json"; rmdir "$work"' EXIT
@@ -134,13 +134,24 @@ jobs:
           PY
           fi
           python3 scripts/prepare-recite-update.py "$APK" "$VERSION" "$BUILD" "$work/manifest.pem" "$work/release.bvu"
-          ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
-            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=scripts/bytevirt-known-hosts \
-            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-            -p 22016 -i "$work/deploy" recite-update@154.26.235.59 publish-v1 < "$work/release.bvu"
-          curl --fail --silent --show-error --retry 3 \
-            "$feed/$manifest" > "$RUNNER_TEMP/recite-latest.json"
-          python3 scripts/prepare-recite-update.py check "$work/release.bvu" "$RUNNER_TEMP/recite-latest.json"
+          check_feed() {
+            curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+              "$feed/$manifest" > "$RUNNER_TEMP/recite-latest.json" &&
+            python3 scripts/prepare-recite-update.py check "$work/release.bvu" "$RUNNER_TEMP/recite-latest.json"
+          }
+          if check_feed; then
+            echo "Signed update already present at the public origin"
+          else
+            test -s "$work/deploy"
+            ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+              -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=scripts/bytevirt-known-hosts \
+              -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+              -p 22016 -i "$work/deploy" recite-update@154.26.235.59 publish-v1 < "$work/release.bvu"
+            check_feed
+          fi
+          curl --fail --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            "$feed/releases/$BUILD/package.apk" > "$RUNNER_TEMP/recite-public.apk"
+          cmp "$APK" "$RUNNER_TEMP/recite-public.apk"
 
       - name: Publish latest stable GitHub release
         if: inputs.publish_github
